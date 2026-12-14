@@ -1,4 +1,49 @@
-const API_BASE = 'http://localhost:8000/api';
+const configuredApiBase = import.meta.env.VITE_API_URL?.trim();
+const API_BASE = (configuredApiBase || '').replace(/\/+$/, '');
+if (!API_BASE) {
+  throw new Error('VITE_API_URL must be set to the backend API URL.');
+}
+
+let parsedApiBase: URL;
+try {
+  parsedApiBase = new URL(API_BASE);
+} catch {
+  throw new Error('VITE_API_URL must be an absolute HTTP or HTTPS API URL.');
+}
+if (!['http:', 'https:'].includes(parsedApiBase.protocol)) {
+  throw new Error('VITE_API_URL must use HTTP or HTTPS.');
+}
+const API_ORIGIN = parsedApiBase.origin;
+export const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+export function resolveImageUrl(imageUrl?: string | null): string | undefined {
+  const value = imageUrl?.trim();
+  if (!value) return undefined;
+  if (/^(data:image\/|blob:)/i.test(value)) return value;
+  if (/^https?:\/\//i.test(value)) {
+    let absoluteUrl: URL;
+    try {
+      absoluteUrl = new URL(value);
+    } catch {
+      return undefined;
+    }
+    if (absoluteUrl.hostname === 'localhost' || absoluteUrl.hostname === '127.0.0.1') {
+      return new URL(
+        `${absoluteUrl.pathname}${absoluteUrl.search}${absoluteUrl.hash}`,
+        `${API_ORIGIN}/`
+      ).toString();
+    }
+    return value;
+  }
+  if (/^[a-z][a-z\d+.-]*:/i.test(value)) return undefined;
+
+  const path = value.startsWith('/')
+    ? value
+    : value.startsWith('api/') || value.startsWith('uploads/')
+      ? `/${value}`
+      : `/api/complaints/images/${encodeURIComponent(value)}`;
+  return new URL(path, `${API_ORIGIN}/`).toString();
+}
 
 const getAuthHeaders = () => {
   const token = localStorage.getItem('civicfix_token');
@@ -116,22 +161,65 @@ export const api = {
 
   // Dedicated Secure Photo Upload
   async uploadPhoto(file: File) {
-    if (file.size > 5 * 1024 * 1024) {
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
       throw new Error('Image exceeds 5 MB limit. Please select a smaller photo.');
     }
     const formData = new FormData();
     formData.append('file', file);
 
-    const res = await fetch(`${API_BASE}/complaints/upload-image`, {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: formData
-    });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.detail || 'Image upload failed');
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}/complaints/upload-image`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: formData
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? ` ${error.message}` : '';
+      const origin = typeof window === 'undefined' ? 'this site' : window.location.origin;
+      throw new Error(
+        `Could not connect to the CivicFix API at ${API_BASE}. This can mean the backend is unavailable, the API URL is incorrect, or the browser blocked the request because of CORS. Confirm that ${origin} is allowed by the backend and try again.${reason}`
+      );
     }
-    return res.json();
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const err = await res.json();
+        if (typeof err.detail === 'string') detail = err.detail;
+      } catch {
+        // Use the HTTP status below when the response is not JSON.
+      }
+
+      if (res.status === 413) {
+        throw new Error('The server rejected the photo because it exceeds the 5 MB upload limit.');
+      }
+      if (res.status >= 500) {
+        throw new Error(
+          `The backend is reachable but could not store the photo (HTTP ${res.status}).${detail ? ` ${detail}` : ' Check the backend storage configuration and logs.'}`
+        );
+      }
+      if (res.status >= 400) {
+        throw new Error(
+          `The backend rejected the photo (HTTP ${res.status}).${detail ? ` ${detail}` : ' Check the file format, size, and your account permissions.'}`
+        );
+      }
+    }
+    let result: unknown;
+    try {
+      result = await res.json();
+    } catch {
+      throw new Error('The server returned an invalid photo upload response.');
+    }
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      !('image_url' in result) ||
+      typeof result.image_url !== 'string' ||
+      !result.image_url
+    ) {
+      throw new Error('The server response did not include a photo URL.');
+    }
+    return result as { image_url: string; filename?: string; image_path?: string };
   },
 
   async checkDuplicates(lat: number, lon: number, category: string, description = '') {
@@ -186,12 +274,35 @@ export const api = {
   },
 
   // AI Service
+  async classifyImage(file: File) {
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+      throw new Error('Image exceeds 5 MB limit. Please select a smaller photo.');
+    }
+    const formData = new FormData();
+    formData.append('file', file);
+
+    const res = await fetch(`${API_BASE}/ai/classify-image`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: formData
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Image classification failed');
+    }
+    return res.json();
+  },
+
   async analyzeImage(file: File) {
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+      throw new Error('Image exceeds 5 MB limit. Please select a smaller photo.');
+    }
     const formData = new FormData();
     formData.append('file', file);
 
     const res = await fetch(`${API_BASE}/ai/analyze-image`, {
       method: 'POST',
+      headers: getAuthHeaders(),
       body: formData
     });
     if (!res.ok) {
@@ -200,6 +311,7 @@ export const api = {
     }
     return res.json();
   },
+
 
   // Staff Operations
   async getStaffDashboardSummary() {
@@ -302,15 +414,24 @@ export const api = {
   },
 
   async uploadRepairEvidence(id: number, file: File, notes?: string) {
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+      throw new Error('Image exceeds 5 MB limit. Please select a smaller photo.');
+    }
     const formData = new FormData();
     formData.append('file', file);
     if (notes) formData.append('notes', notes);
 
-    const res = await fetch(`${API_BASE}/staff/complaints/${id}/repair-evidence`, {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: formData
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}/staff/complaints/${id}/repair-evidence`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: formData
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? ` ${error.message}` : '';
+      throw new Error(`Could not reach the CivicFix API at ${API_BASE}.${reason}`);
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || 'Failed to upload repair evidence');
@@ -580,6 +701,55 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || 'Failed to update profile');
     }
+    return res.json();
+  },
+
+  // In-App Notifications (Phase 6)
+  async getNotifications(limit = 50, unreadOnly = false) {
+    const query = new URLSearchParams({ limit: limit.toString() });
+    if (unreadOnly) query.append('unread_only', 'true');
+    const res = await fetch(`${API_BASE}/notifications?${query.toString()}`, {
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Failed to fetch notifications');
+    return res.json();
+  },
+
+  async getNotificationsSummary() {
+    const res = await fetch(`${API_BASE}/notifications/summary`, {
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Failed to fetch notifications summary');
+    return res.json();
+  },
+
+  async markNotificationRead(id: number) {
+    const res = await fetch(`${API_BASE}/notifications/${id}/read`, {
+      method: 'PATCH',
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Failed to mark notification as read');
+    return res.json();
+  },
+
+  async markAllNotificationsRead() {
+    const res = await fetch(`${API_BASE}/notifications/mark-all-read`, {
+      method: 'POST',
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Failed to mark all notifications as read');
+    return res.json();
+  },
+
+  // Recurring Problem Analytics (Phase 6)
+  async getRecurringIssues(dateFrom?: string, dateTo?: string) {
+    const query = new URLSearchParams();
+    if (dateFrom) query.append('date_from', dateFrom);
+    if (dateTo) query.append('date_to', dateTo);
+    const res = await fetch(`${API_BASE}/analytics/recurring-issues?${query.toString()}`, {
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Failed to load recurring issues analytics');
     return res.json();
   }
 };

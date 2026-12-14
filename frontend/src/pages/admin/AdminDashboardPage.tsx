@@ -29,6 +29,7 @@ export const AdminDashboardPage: React.FC = () => {
   const [priorityDist, setPriorityDist] = useState<any[]>([]);
   const [trends, setTrends] = useState<any[]>([]);
   const [hotspots, setHotspots] = useState<any[]>([]);
+  const [recurringIssues, setRecurringIssues] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
   // Priority formula config state
@@ -71,7 +72,7 @@ export const AdminDashboardPage: React.FC = () => {
   const fetchAdminData = async () => {
     setLoading(true);
     try {
-      const [sumData, catData, statData, prioData, trendData, hotData, cfgData, deptData, userData, auditData] = await Promise.all([
+      const [sumData, catData, statData, prioData, trendData, hotData, cfgData, deptData, userData, auditData, recurData] = await Promise.all([
         api.getAnalyticsSummary(dateFrom || undefined, dateTo || undefined).catch(() => null),
         api.getCategoryDistribution(dateFrom || undefined, dateTo || undefined).catch(() => []),
         api.getStatusDistribution(dateFrom || undefined, dateTo || undefined).catch(() => []),
@@ -81,7 +82,8 @@ export const AdminDashboardPage: React.FC = () => {
         api.getPriorityConfig().catch(() => null),
         api.listDepartments(true).catch(() => []),
         api.listUsers(userRoleFilter || undefined).catch(() => []),
-        api.getAuditLogs(100).catch(() => [])
+        api.getAuditLogs(100).catch(() => []),
+        api.getRecurringIssues(dateFrom || undefined, dateTo || undefined).catch(() => null)
       ]);
 
       setSummary(sumData);
@@ -90,6 +92,7 @@ export const AdminDashboardPage: React.FC = () => {
       setPriorityDist(prioData || []);
       setTrends(trendData || []);
       setHotspots(hotData || []);
+      setRecurringIssues(recurData);
       if (cfgData) {
         setPriorityConfig({
           severity_weight: cfgData.severity_weight,
@@ -524,6 +527,76 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* Recurring Problem Analytics Card (Phase 6) */}
+            {recurringIssues && (
+              <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="text-base font-black text-slate-900">
+                      Recurring Problems & Reopened Complaints Intelligence
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Persistent civic patterns derived from historical timeline records
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold px-3 py-1 bg-amber-100 text-amber-900 rounded-full">
+                      {recurringIssues.reopened_complaints_count} Reopened Issues
+                    </span>
+                    <span className="text-xs font-bold px-3 py-1 bg-rose-100 text-rose-900 rounded-full">
+                      {recurringIssues.high_priority_unresolved_count} Critical Pending
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {/* High Priority Unresolved */}
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-700 uppercase mb-2">
+                      High Priority Unresolved Complaints ({recurringIssues.high_priority_unresolved?.length || 0})
+                    </h4>
+                    <div className="space-y-2 max-h-48 overflow-y-auto">
+                      {recurringIssues.high_priority_unresolved && recurringIssues.high_priority_unresolved.length > 0 ? (
+                        recurringIssues.high_priority_unresolved.map((item: any) => (
+                          <div key={item.id} className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-xs flex items-center justify-between">
+                            <div>
+                              <span className="font-mono font-bold text-slate-900">{item.tracking_number}</span>
+                              <span className="text-slate-600 block line-clamp-1">{item.title}</span>
+                              <span className="text-[10px] text-slate-400">{item.address}</span>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white font-bold text-[10px] shrink-0 ml-2">
+                              {item.priority_level} ({Math.round(item.priority_score)})
+                            </span>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-xs text-slate-400 py-4 text-center">No high priority unresolved issues</p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Average Resolution Time by Category */}
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-700 uppercase mb-2">
+                      Average Resolution Hours by Category
+                    </h4>
+                    <div className="space-y-2">
+                      {Object.entries(recurringIssues.average_resolution_hours_by_category || {}).length > 0 ? (
+                        Object.entries(recurringIssues.average_resolution_hours_by_category).map(([cat, hours]: [string, any]) => (
+                          <div key={cat} className="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+                            <span className="font-bold text-slate-800 capitalize">{cat}</span>
+                            <span className="font-mono font-black text-indigo-700">{hours} hrs</span>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-xs text-slate-400 py-4 text-center">No historical resolution duration data yet</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

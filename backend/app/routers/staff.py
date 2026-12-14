@@ -1,5 +1,8 @@
 import os
 import datetime
+import tempfile
+import uuid
+from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
@@ -16,6 +19,16 @@ from app.auth import require_staff_or_admin
 from app.config import settings
 from app.ai.priority import calculate_priority
 from app.ai.verification import verify_repair_evidence
+from app.services.image_storage import (
+    ImageStorageConfigurationError,
+    ImageStorageError,
+    image_storage,
+)
+from app.services.image_validation import (
+    MAX_IMAGE_UPLOAD_BYTES,
+    InvalidImageUpload,
+    validate_image_upload,
+)
 
 router = APIRouter(prefix="/staff", tags=["Staff Operations"])
 
@@ -351,6 +364,7 @@ async def upload_repair_evidence(
     id: int,
     file: UploadFile = File(...),
     notes: Optional[str] = Form(None),
+    mark_as_resolved: bool = Form(True),
     current_user: User = Depends(require_staff_or_admin),
     db: Session = Depends(get_db)
 ):
@@ -360,27 +374,49 @@ async def upload_repair_evidence(
 
     check_staff_complaint_access(current_user, complaint)
 
-    # Validate image file extension
-    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "jpg"
-    if ext not in settings.ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="Invalid image format. Allowed: jpg, jpeg, png, webp")
+    contents = await file.read(MAX_IMAGE_UPLOAD_BYTES + 1)
+    try:
+        safe_ext, media_type = validate_image_upload(file.filename, contents)
+    except InvalidImageUpload as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    timestamp = int(datetime.datetime.utcnow().timestamp())
-    filename = f"repair_{complaint.tracking_number}_{timestamp}.{ext}"
-    file_path = os.path.join(settings.UPLOAD_FOLDER, filename)
+    filename = f"repair_{uuid.uuid4().hex}{safe_ext}"
+    try:
+        repair_img_url = await image_storage.store(
+            contents,
+            filename,
+            media_type,
+            local_url_prefix="/uploads",
+        )
+    except ImageStorageConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ImageStorageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    contents = await file.read()
-    with open(file_path, "wb") as f:
-        f.write(contents)
-
-    repair_img_url = f"/uploads/{filename}"
-
-    # Perform AI verification if initial image exists
-    ai_ver_result = {"verified": True, "score": 85.0, "details": "Photo evidence received and logged."}
+    ai_ver_result = {
+        "verified": False,
+        "score": 50.0,
+        "details": "A before-repair photo is unavailable. Manual inspection is required.",
+    }
     if complaint.image_url:
-        before_filename = os.path.basename(complaint.image_url)
-        before_full_path = os.path.join(settings.UPLOAD_FOLDER, before_filename)
-        ai_ver_result = verify_repair_evidence(before_full_path, file_path)
+        before_contents = await image_storage.read_for_verification(complaint.image_url)
+        if before_contents:
+            before_fd, before_path = tempfile.mkstemp(suffix=".jpg")
+            after_fd, after_path = tempfile.mkstemp(suffix=safe_ext)
+            os.close(before_fd)
+            os.close(after_fd)
+            try:
+                Path(before_path).write_bytes(before_contents)
+                Path(after_path).write_bytes(contents)
+                ai_ver_result = verify_repair_evidence(before_path, after_path)
+            finally:
+                Path(before_path).unlink(missing_ok=True)
+                Path(after_path).unlink(missing_ok=True)
+        else:
+            ai_ver_result["details"] = (
+                "The before-repair photo could not be retrieved from storage. "
+                "Manual inspection is required."
+            )
 
     # Save evidence
     evidence = RepairEvidence(
@@ -394,19 +430,23 @@ async def upload_repair_evidence(
     )
     db.add(evidence)
 
-    # Mark complaint as resolved
     prev_status = complaint.status
-    complaint.status = "resolved"
-    complaint.resolved_at = datetime.datetime.utcnow()
+    if mark_as_resolved:
+        complaint.status = "resolved"
+        complaint.resolved_at = datetime.datetime.utcnow()
+        new_status_desc = "resolved"
+    else:
+        new_status_desc = complaint.status
+
     complaint.updated_at = datetime.datetime.utcnow()
 
     # History
     history = ComplaintStatusHistory(
         complaint_id=id,
         previous_status=prev_status,
-        new_status="resolved",
+        new_status=new_status_desc,
         changed_by_user_id=current_user.id,
-        notes=f"Repair completed. Evidence photo uploaded. AI Verification score: {ai_ver_result['score']}%. Notes: {notes or 'Repairs completed by field staff.'}"
+        notes=f"Repair evidence photo uploaded. AI Verification score: {ai_ver_result['score']}%. Notes: {notes or 'Evidence logged by staff.'}"
     )
     db.add(history)
 
@@ -416,17 +456,23 @@ async def upload_repair_evidence(
         action="repair_evidence_uploaded",
         entity_type="complaint",
         entity_id=str(id),
-        details=f"Repair photo uploaded. AI verified: {ai_ver_result['verified']} (Score: {ai_ver_result['score']})."
+        details=f"Repair photo uploaded. AI verified: {ai_ver_result['verified']} (Score: {ai_ver_result['score']}). Status: {new_status_desc}"
     )
     db.add(audit)
 
     # Notify reporter
     if complaint.reporter_id:
+        notif_title = f"Repair Evidence Uploaded for {complaint.tracking_number}" if not mark_as_resolved else f"Complaint {complaint.tracking_number} Resolved!"
+        notif_msg = (
+            f"Municipal staff has uploaded repair verification evidence for your complaint."
+            if not mark_as_resolved
+            else f"Work has been completed on your complaint. Repair evidence has been verified by the municipal crew."
+        )
         notif = Notification(
             user_id=complaint.reporter_id,
             complaint_id=complaint.id,
-            title=f"Complaint {complaint.tracking_number} Resolved!",
-            message=f"Work has been completed on your complaint. Repair evidence has been verified by the municipal crew."
+            title=notif_title,
+            message=notif_msg
         )
         db.add(notif)
 

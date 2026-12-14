@@ -3,10 +3,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from app.config import settings, UPLOAD_DIR
+from app.config import settings, UPLOAD_DIR, get_allowed_origins
 from app.database import engine, Base, SessionLocal
 from app.seed import seed_database
-from app.routers import auth, complaints, staff, admin, analytics, ai, dashboard
+from app.routers import auth, complaints, staff, admin, analytics, ai, dashboard, notifications
 
 # Initialize tables
 Base.metadata.create_all(bind=engine)
@@ -32,9 +32,10 @@ app = FastAPI(
 )
 
 # CORS Middleware
+origins = get_allowed_origins(settings)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -50,7 +51,9 @@ app.include_router(staff.router, prefix=settings.API_PREFIX)
 app.include_router(admin.router, prefix=settings.API_PREFIX)
 app.include_router(analytics.router, prefix=settings.API_PREFIX)
 app.include_router(ai.router, prefix=settings.API_PREFIX)
+app.include_router(ai.router)  # Allow direct access via /ai/classify-image as well
 app.include_router(dashboard.router, prefix=settings.API_PREFIX)
+app.include_router(notifications.router, prefix=settings.API_PREFIX)
 
 @app.get("/")
 def root():

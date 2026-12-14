@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Shield, Clock, CheckCircle2, MapPin, ArrowRight, Plus, Filter, Calendar } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
-import { api } from '../../api/client';
+import { api, resolveImageUrl } from '../../api/client';
 import { StatusBadge } from '../../components/StatusBadge';
 import { PriorityBadge } from '../../components/PriorityBadge';
 
@@ -154,7 +154,7 @@ export const MyComplaintsPage: React.FC<MyComplaintsPageProps> = ({ onNavigate }
                   {/* Thumbnail */}
                   {c.image_url ? (
                     <img
-                      src={c.image_url}
+                      src={resolveImageUrl(c.image_url)}
                       alt={c.title}
                       className="w-16 h-16 rounded-xl object-cover shrink-0 border border-slate-200"
                     />

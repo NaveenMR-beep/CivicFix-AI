@@ -1,10 +1,8 @@
 import os
-import io
 import uuid
 import datetime
 import random
 from typing import List, Optional
-from PIL import Image
 from fastapi import APIRouter, Depends, HTTPException, Query, status, File, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -22,6 +20,16 @@ from app.schemas import (
 from app.auth import get_current_user_optional, get_current_user
 from app.ai.duplicates import find_duplicate_complaints, haversine_distance_meters
 from app.ai.priority import calculate_priority
+from app.services.image_storage import (
+    ImageStorageConfigurationError,
+    ImageStorageError,
+    image_storage,
+)
+from app.services.image_validation import (
+    MAX_IMAGE_UPLOAD_BYTES,
+    InvalidImageUpload,
+    validate_image_upload,
+)
 
 router = APIRouter(prefix="/complaints", tags=["Complaints"])
 
@@ -62,80 +70,53 @@ async def upload_image(file: UploadFile = File(...)):
     - Generates a safe unique UUID filename
     - Prevents path traversal
     """
-    raw_filename = file.filename or "upload.jpg"
-    ext = raw_filename.rsplit(".", 1)[-1].lower() if "." in raw_filename else ""
-    allowed_exts = {"jpg", "jpeg", "png", "webp"}
-    if ext not in allowed_exts:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file format '.{ext}'. Only JPG, PNG, and WebP are accepted."
-        )
-
-    contents = await file.read()
-    max_size = 5 * 1024 * 1024  # 5MB limit
-    if len(contents) > max_size:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File exceeds maximum upload size of 5 MB ({len(contents)/(1024*1024):.1f} MB provided)."
-        )
-
-    # Validate image integrity and magic bytes with PIL
+    contents = await file.read(MAX_IMAGE_UPLOAD_BYTES + 1)
     try:
-        img = Image.open(io.BytesIO(contents))
-        img.verify()
-        format_lower = (img.format or "").lower()
-        if format_lower == "jpeg":
-            safe_ext = "jpg"
-        elif format_lower in ["png", "webp"]:
-            safe_ext = format_lower
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported image format '{img.format}'. Allowed formats: JPG, PNG, WebP."
-            )
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is not a valid or readable image."
-        )
+        safe_ext, media_type = validate_image_upload(file.filename, contents)
+    except InvalidImageUpload as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     # Generate safe, non-guessable, unique filename
-    safe_filename = f"{uuid.uuid4().hex}.{safe_ext}"
-    dest_path = UPLOAD_DIR / safe_filename
-    with open(dest_path, "wb") as f:
-        f.write(contents)
-
-    image_url = f"/api/complaints/images/{safe_filename}"
+    safe_filename = f"{uuid.uuid4().hex}{safe_ext}"
+    try:
+        image_url = await image_storage.store(contents, safe_filename, media_type)
+    except ImageStorageConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except ImageStorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
     return {
         "filename": safe_filename,
         "image_url": image_url,
-        "image_path": safe_filename
+        "image_path": image_url
     }
 
 @router.get("/images/{filename}")
-def get_complaint_image(filename: str):
+async def get_complaint_image(filename: str):
     """
     Protected, dedicated image-serving endpoint.
     Sanitizes filename against path traversal attacks.
     """
+    from fastapi import Response
     safe_filename = os.path.basename(filename)
-    file_path = UPLOAD_DIR / safe_filename
-    if not file_path.is_file():
+    if safe_filename != filename:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Image not found"
         )
-
-    ext = safe_filename.rsplit(".", 1)[-1].lower() if "." in safe_filename else "jpg"
-    media_map = {
-        "jpg": "image/jpeg",
-        "jpeg": "image/jpeg",
-        "png": "image/png",
-        "webp": "image/webp"
-    }
-    media_type = media_map.get(ext, "image/jpeg")
+    result = await image_storage.read_with_type(safe_filename)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Image not found"
+        )
+    contents, media_type = result
+    return Response(content=contents, media_type=media_type)
 
     return FileResponse(
         path=file_path,
@@ -262,8 +243,14 @@ def create_complaint(
         longitude=payload.longitude,
         address=payload.address,
         landmark=payload.landmark,
-        ai_category=payload.category,
-        ai_confidence=0.85 if img_link else 0.0,
+        ai_category=payload.ai_category if payload.ai_category is not None else (payload.category if img_link else None),
+        ai_confidence=payload.ai_confidence if payload.ai_confidence is not None else (0.85 if img_link else 0.0),
+        ai_model=payload.ai_model,
+        ai_suggestion_accepted=(
+            payload.ai_suggestion_accepted if payload.ai_suggestion_accepted is not None
+            else (payload.category.lower() == payload.ai_category.lower() if payload.ai_category else None)
+        ),
+        ai_image_quality=payload.ai_image_quality or "good",
         severity_score=sev,
         safety_risk_score=saf,
         community_impact_score=com,
@@ -550,7 +537,7 @@ def confirm_complaint(
     db.add(confirmation)
 
     total_confirmations = len(complaint.confirmations) + 1
-    new_com_impact = min(100.0, 20.0 + (total_confirmations * 12.0))
+    new_com_impact = min(100.0, complaint.community_impact_score + 12.0)
     complaint.community_impact_score = new_com_impact
 
     new_score, new_level, new_expl = calculate_priority(

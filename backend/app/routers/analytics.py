@@ -193,3 +193,87 @@ def get_recurring_hotspots(
 
     hotspots.sort(key=lambda x: (x["critical_count"], x["complaint_count"]), reverse=True)
     return hotspots[:10]
+
+
+@router.get("/recurring-issues")
+def get_recurring_issues_analytics(
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    db: Session = Depends(get_db),
+    user = Depends(require_staff_or_admin)
+) -> Dict[str, Any]:
+    """
+    Detailed recurring problem insights:
+    - High-priority open complaints
+    - Reopened or multi-event complaints (status changes > 2)
+    - Areas with repeated complaints (clusters >= 2)
+    - Average resolution time by category
+    """
+    query = filter_by_date(db.query(Complaint), date_from, date_to)
+    complaints = query.all()
+
+    # Repeated geographic areas (>= 2 complaints)
+    clusters = defaultdict(list)
+    for c in complaints:
+        key = (round(c.latitude, 3), round(c.longitude, 3))
+        clusters[key].append(c)
+
+    repeated_areas = []
+    for (lat, lon), group in clusters.items():
+        if len(group) >= 2:
+            repeated_areas.append({
+                "latitude": lat,
+                "longitude": lon,
+                "address": group[0].address,
+                "count": len(group),
+                "unresolved": sum(1 for c in group if c.status != "resolved")
+            })
+    repeated_areas.sort(key=lambda x: x["count"], reverse=True)
+
+    # Reopened complaints (identified via status history)
+    from app.models import ComplaintStatusHistory
+    reopened_count = 0
+    reopened_complaint_ids = set()
+    histories = db.query(ComplaintStatusHistory).all()
+    for h in histories:
+        if h.previous_status == "resolved" and h.new_status != "resolved":
+            reopened_count += 1
+            reopened_complaint_ids.add(h.complaint_id)
+
+    # High priority unresolved
+    high_priority_unresolved = [
+        {
+            "id": c.id,
+            "tracking_number": c.tracking_number,
+            "title": c.title,
+            "category": c.category,
+            "priority_level": c.priority_level,
+            "priority_score": c.priority_score,
+            "address": c.address,
+            "created_at": c.created_at.isoformat() if c.created_at else None
+        }
+        for c in complaints
+        if c.status != "resolved" and c.priority_level in ["Critical", "High"]
+    ]
+
+    # Category average resolution time
+    cat_res_times = defaultdict(list)
+    for c in complaints:
+        if c.resolved_at and c.created_at:
+            hours = (c.resolved_at - c.created_at).total_seconds() / 3600.0
+            cat_res_times[c.category].append(hours)
+
+    avg_by_cat = {
+        cat: round(sum(hrs) / len(hrs), 1)
+        for cat, hrs in cat_res_times.items()
+    }
+
+    return {
+        "repeated_areas_count": len(repeated_areas),
+        "repeated_areas": repeated_areas[:10],
+        "reopened_complaints_count": reopened_count,
+        "high_priority_unresolved_count": len(high_priority_unresolved),
+        "high_priority_unresolved": high_priority_unresolved[:10],
+        "average_resolution_hours_by_category": avg_by_cat
+    }
+

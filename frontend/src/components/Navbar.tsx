@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Shield, Globe, User, LogOut, Camera, Search, Map, Menu, X, PlusCircle } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
+import { NotificationsDropdown } from './NotificationsDropdown';
 
 interface NavbarProps {
   currentView: string;
@@ -121,6 +122,13 @@ export const Navbar: React.FC<NavbarProps> = ({ currentView, setCurrentView }) =
               <Globe className="w-3.5 h-3.5 text-emerald-600" />
               <span>{language === 'en' ? 'ಕನ್ನಡ' : 'EN'}</span>
             </button>
+
+            {/* In-App Notifications Dropdown */}
+            {isAuthenticated && (
+              <NotificationsDropdown
+                onNavigateComplaint={(trackingNumber) => handleNav('track')}
+              />
+            )}
 
             {/* Profile & Logout (Section 12) */}
             {isAuthenticated && user ? (

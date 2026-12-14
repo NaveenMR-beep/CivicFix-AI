@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
-import { api } from '../../api/client';
+import { api, resolveImageUrl } from '../../api/client';
 import { StatusBadge } from '../../components/StatusBadge';
 import { PriorityBadge } from '../../components/PriorityBadge';
 
@@ -333,38 +333,67 @@ export const TrackComplaintPage: React.FC<TrackComplaintPageProps> = ({
                 </div>
               </div>
 
-              {/* Right Column: Photos (Reported vs Repaired) */}
+              {/* Right Column: Photos (Before & After Comparison) */}
               <div className="space-y-4">
-                {complaint.image_url && (
-                  <div>
-                    <span className="text-xs font-bold text-slate-500 uppercase block mb-1.5">
-                      Reported Issue Photo
-                    </span>
-                    <img
-                      src={complaint.image_url}
-                      alt="Reported problem"
-                      className="w-full h-44 rounded-2xl object-cover border border-slate-200 shadow-sm"
-                    />
-                  </div>
-                )}
+                <span className="text-xs font-bold text-slate-500 uppercase block">
+                  Repair Evidence & Photo Verification
+                </span>
 
-                {/* Completed Repair Evidence Photos */}
-                {complaint.repair_evidence && complaint.repair_evidence.length > 0 && (
-                  <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-300">
-                    <span className="text-xs font-bold text-emerald-900 uppercase flex items-center gap-1.5 mb-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      Work Completed Photo Evidence
-                    </span>
-                    <img
-                      src={complaint.repair_evidence[0].image_url}
-                      alt="Completed repair"
-                      className="w-full h-40 rounded-xl object-cover border border-emerald-200 shadow-sm mb-2"
-                    />
-                    <p className="text-xs text-emerald-800">
-                      {complaint.repair_evidence[0].notes || 'Repair completed and inspected by municipal staff.'}
-                    </p>
-                  </div>
-                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Before / Reported Photo */}
+                  {complaint.image_url ? (
+                    <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-[11px] font-bold text-slate-700 uppercase">
+                          Before (Reported)
+                        </span>
+                        <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded-full font-bold">
+                          Citizen Photo
+                        </span>
+                      </div>
+                      <img
+                        src={resolveImageUrl(complaint.image_url)}
+                        alt="Reported problem before repair"
+                        className="w-full h-36 rounded-xl object-cover border border-slate-200 shadow-sm"
+                      />
+                    </div>
+                  ) : (
+                    <div className="p-4 bg-slate-50 rounded-2xl border border-dashed border-slate-200 flex flex-col items-center justify-center text-center text-slate-400 min-h-[140px]">
+                      <span className="text-xs">No initial photo provided</span>
+                    </div>
+                  )}
+
+                  {/* After / Repair Evidence Photo */}
+                  {complaint.repair_evidence && complaint.repair_evidence.length > 0 ? (
+                    <div className="p-3 bg-emerald-50 rounded-2xl border border-emerald-300">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-[11px] font-bold text-emerald-900 uppercase flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          After (Repaired)
+                        </span>
+                        {complaint.repair_evidence[0].ai_verified && (
+                          <span className="text-[10px] bg-emerald-600 text-white px-2 py-0.5 rounded-full font-bold">
+                            AI Verified ({Math.round(complaint.repair_evidence[0].ai_verification_score)}%)
+                          </span>
+                        )}
+                      </div>
+                      <img
+                        src={resolveImageUrl(complaint.repair_evidence[0].image_url)}
+                        alt="Completed repair after municipal work"
+                        className="w-full h-36 rounded-xl object-cover border border-emerald-200 shadow-sm mb-1.5"
+                      />
+                      <p className="text-[11px] text-emerald-800 line-clamp-2">
+                        {complaint.repair_evidence[0].notes || 'Repair completed and inspected on-site by municipal crew.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="p-4 bg-slate-50 rounded-2xl border border-dashed border-slate-200 flex flex-col items-center justify-center text-center text-slate-400 min-h-[140px]">
+                      <Clock className="w-5 h-5 mb-1 text-slate-400" />
+                      <span className="text-xs font-bold text-slate-500">Awaiting Repair Evidence</span>
+                      <span className="text-[11px] text-slate-400 mt-0.5">Municipal crew will upload proof upon resolution</span>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 

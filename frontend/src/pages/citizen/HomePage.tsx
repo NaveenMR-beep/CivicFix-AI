@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Camera, Search, Map, CheckCircle2, Clock, Shield, Plus, ChevronRight, FileText, MapPin } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
-import { api } from '../../api/client';
+import { api, resolveImageUrl } from '../../api/client';
 import { StatusBadge } from '../../components/StatusBadge';
 
 interface HomePageProps {
@@ -183,7 +183,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                     <div className="flex items-center gap-3 min-w-0">
                       {c.image_url ? (
                         <img
-                          src={c.image_url}
+                          src={resolveImageUrl(c.image_url)}
                           alt="Report thumbnail"
                           className="w-12 h-12 rounded-xl object-cover shrink-0 border border-slate-200"
                         />

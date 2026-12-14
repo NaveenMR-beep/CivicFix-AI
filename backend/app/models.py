@@ -1,6 +1,6 @@
 import datetime
 from sqlalchemy import (
-    Column, Integer, String, Float, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, Index
+    Column, Integer, String, Float, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, Index, LargeBinary
 )
 from sqlalchemy.orm import relationship, synonym
 from app.database import Base
@@ -70,6 +70,8 @@ class Complaint(Base):
     ai_confidence = Column(Float, default=0.0)
     ai_detected_objects = Column(Text, nullable=True)  # JSON formatted strings of detections
     ai_image_quality = Column(String(50), default="good")  # good, blurry, low_light
+    ai_model = Column(String(100), nullable=True)
+    ai_suggestion_accepted = Column(Boolean, nullable=True)
     
     # Priority & Severity Scores (0-100)
     severity_score = Column(Float, default=50.0)
@@ -223,3 +225,13 @@ class PriorityConfig(Base):
     community_impact_weight = Column(Float, default=0.25)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+
+class StoredImage(Base):
+    __tablename__ = "stored_images"
+
+    id = Column(Integer, primary_key=True, index=True)
+    filename = Column(String(255), unique=True, index=True, nullable=False)
+    content_type = Column(String(100), nullable=False)
+    data = Column(LargeBinary, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)

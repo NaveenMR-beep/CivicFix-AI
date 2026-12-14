@@ -8,7 +8,7 @@ import {
 import L from 'leaflet';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
-import { api } from '../../api/client';
+import { api, MAX_IMAGE_UPLOAD_BYTES, resolveImageUrl } from '../../api/client';
 import { StatusBadge } from '../../components/StatusBadge';
 import { PriorityBadge } from '../../components/PriorityBadge';
 import { MapView } from '../../components/MapView';
@@ -539,7 +539,7 @@ export const StaffDashboardPage: React.FC<StaffDashboardPageProps> = ({ onNaviga
                     >
                       <div className="flex items-center gap-3">
                         {c.image_url ? (
-                          <img src={c.image_url} alt="" className="w-10 h-10 rounded-lg object-cover border border-slate-200" />
+                          <img src={resolveImageUrl(c.image_url)} alt="" className="w-10 h-10 rounded-lg object-cover border border-slate-200" />
                         ) : (
                           <div className="w-10 h-10 rounded-lg bg-slate-100 flex items-center justify-center text-sm">
                             ⚠️
@@ -746,7 +746,7 @@ export const StaffDashboardPage: React.FC<StaffDashboardPageProps> = ({ onNaviga
                           <td className="py-4 px-6">
                             {c.image_url ? (
                               <img
-                                src={c.image_url}
+                                src={resolveImageUrl(c.image_url)}
                                 alt={c.title}
                                 className="w-10 h-10 rounded-lg object-cover border border-slate-200 shadow-sm"
                               />
@@ -998,7 +998,7 @@ export const StaffDashboardPage: React.FC<StaffDashboardPageProps> = ({ onNaviga
                   </span>
                   {selectedTicket.image_url ? (
                     <img
-                      src={selectedTicket.image_url}
+                      src={resolveImageUrl(selectedTicket.image_url)}
                       alt="Complaint"
                       className="w-full h-52 rounded-2xl object-cover border border-slate-200 shadow-sm"
                     />
@@ -1325,12 +1325,25 @@ export const StaffDashboardPage: React.FC<StaffDashboardPageProps> = ({ onNaviga
                   <div className="flex flex-col sm:flex-row gap-3 items-center">
                     <input
                       type="file"
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp"
                       onChange={(e) => {
-                        if (e.target.files && e.target.files[0]) {
-                          setRepairFile(e.target.files[0]);
-                          setRepairPreview(URL.createObjectURL(e.target.files[0]));
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+                          alert('Image exceeds 5 MB limit. Please select a smaller photo.');
+                          e.currentTarget.value = '';
+                          return;
                         }
+                        const extension = file.name.split('.').pop()?.toLowerCase();
+                        const allowedExtensions = ['jpg', 'jpeg', 'png', 'webp'];
+                        if (!extension || !allowedExtensions.includes(extension)) {
+                          alert('Unsupported image format. Please select a JPG, JPEG, PNG, or WebP photo.');
+                          e.currentTarget.value = '';
+                          return;
+                        }
+                        if (repairPreview) URL.revokeObjectURL(repairPreview);
+                        setRepairFile(file);
+                        setRepairPreview(URL.createObjectURL(file));
                       }}
                       className="text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-emerald-600 file:text-white hover:file:bg-emerald-700"
                     />

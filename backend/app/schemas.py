@@ -77,6 +77,11 @@ class ComplaintCreate(BaseModel):
     address: str
     landmark: Optional[str] = None
     allow_duplicate_submission: Optional[bool] = False
+    ai_category: Optional[str] = None
+    ai_confidence: Optional[float] = None
+    ai_model: Optional[str] = None
+    ai_suggestion_accepted: Optional[bool] = None
+    ai_image_quality: Optional[str] = None
 
 class ComplaintStatusHistoryOut(BaseModel):
     id: int
@@ -133,6 +138,8 @@ class ComplaintOut(BaseModel):
     ai_confidence: Optional[float]
     ai_detected_objects: Optional[str]
     ai_image_quality: Optional[str]
+    ai_model: Optional[str] = None
+    ai_suggestion_accepted: Optional[bool] = None
     severity_score: float
     safety_risk_score: float
     community_impact_score: float
@@ -245,6 +252,29 @@ class AIAnalysisResponse(BaseModel):
     suggested_description: str
     is_actionable: bool
     quality_advice: Optional[str] = None
+    image_url: Optional[str] = None
+    model_name: Optional[str] = None
+    model_version: Optional[str] = None
+    limitations: Optional[str] = None
+
+class AIClassificationResponse(BaseModel):
+    predicted_category: str
+    category_label_en: str
+    category_label_kn: str
+    confidence: float
+    detected_features: List[str]
+    image_quality: str
+    quality_score: Optional[float] = None
+    quality_advice: Optional[str] = None
+    estimated_severity: float
+    estimated_safety_risk: float
+    suggested_description: str
+    is_actionable: bool
+    model_name: str
+    model_version: str
+    limitations: str
+    raw_scores: Optional[dict] = None
+    image_url: Optional[str] = None
 
 class AIRepairVerificationResponse(BaseModel):
     verified: bool
@@ -308,3 +338,22 @@ class HotspotLocation(BaseModel):
     complaint_count: int
     critical_count: int
     dominant_category: str
+
+
+# --- Notification Schemas ---
+class NotificationOut(BaseModel):
+    id: int
+    user_id: int
+    complaint_id: Optional[int] = None
+    title: str
+    message: str
+    notification_type: str
+    is_read: bool
+    created_at: datetime.datetime
+
+    class Config:
+        from_attributes = True
+
+class NotificationSummaryOut(BaseModel):
+    unread_count: int
+    notifications: List[NotificationOut]

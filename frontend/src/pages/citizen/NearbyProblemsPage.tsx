@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { MapPin, Filter, Navigation, Users, ArrowRight, Shield } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
-import { api } from '../../api/client';
+import { api, resolveImageUrl } from '../../api/client';
 import { MapView } from '../../components/MapView';
 import { StatusBadge } from '../../components/StatusBadge';
 import { PriorityBadge } from '../../components/PriorityBadge';
@@ -188,7 +188,7 @@ export const NearbyProblemsPage: React.FC<NearbyProblemsPageProps> = ({ onNaviga
 
                   {c.image_url && (
                     <img
-                      src={c.image_url}
+                      src={resolveImageUrl(c.image_url)}
                       alt={c.title}
                       className="w-full h-32 rounded-xl object-cover border border-slate-100"
                     />

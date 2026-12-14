@@ -1,11 +1,12 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import confetti from 'canvas-confetti';
 import {
   Camera, Upload, MapPin, ArrowLeft, ArrowRight,
-  CheckCircle, AlertCircle, RefreshCw, Sparkles, Check, Trash2, Edit2
+  CheckCircle, AlertCircle, RefreshCw, Sparkles, Check, Trash2, Edit2, Info, Sliders
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
-import { api } from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
+import { api, MAX_IMAGE_UPLOAD_BYTES } from '../../api/client';
 import { MapPicker } from '../../components/MapPicker';
 import { AudioRecorder } from '../../components/AudioRecorder';
 
@@ -15,6 +16,7 @@ interface ReportWizardPageProps {
 
 export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }) => {
   const { language, t } = useLanguage();
+  const { isAuthenticated } = useAuth();
 
   // Wizard Step (1 to 5) or 6 for success
   const [step, setStep] = useState<number>(1);
@@ -29,6 +31,12 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
+
+  // AI Classification State (Phase 4)
+  const [aiResult, setAiResult] = useState<any>(null);
+  const [isAnalyzingPhoto, setIsAnalyzingPhoto] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiAccepted, setAiAccepted] = useState<boolean | null>(null);
 
   // Step 3: Location State
   const [latitude, setLatitude] = useState<number>(12.9716);
@@ -48,6 +56,14 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const submissionInProgressRef = useRef(false);
+  const photoAnalysisRequestRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (imagePreview?.startsWith('blob:')) URL.revokeObjectURL(imagePreview);
+    };
+  }, [imagePreview]);
 
   // Category Cards Configuration
   const categories = [
@@ -96,11 +112,51 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
     "Water is leaking from a pipe near the footpath."
   ];
 
-  // Photo Selection Handler with 5MB & type validation
+  // AI Image Classification Handler
+  const handleAnalyzePhoto = async (targetFile?: File) => {
+    const file = targetFile || imageFile;
+    if (!file) {
+      setPhotoError('Please select or capture a photograph first.');
+      return;
+    }
+
+    const requestId = ++photoAnalysisRequestRef.current;
+    setIsAnalyzingPhoto(true);
+    setAiError(null);
+    try {
+      const result = await api.classifyImage(file);
+      if (requestId !== photoAnalysisRequestRef.current) return;
+      setAiResult(result);
+      if (result.image_url) {
+        setUploadedImageUrl(result.image_url);
+      }
+      // If category has not been explicitly chosen or if user hasn't set one yet
+      if (!category) {
+        setCategory(result.predicted_category);
+        setAiAccepted(true);
+      } else if (category === result.predicted_category) {
+        setAiAccepted(true);
+      }
+    } catch (err: any) {
+      if (requestId !== photoAnalysisRequestRef.current) return;
+      console.warn('AI classification notice:', err.message);
+      setAiError(err.message || 'AI analysis could not complete. You can select the category manually.');
+    } finally {
+      if (requestId === photoAnalysisRequestRef.current) {
+        setIsAnalyzingPhoto(false);
+      }
+    }
+  };
+
+  // Photo selection keeps a local preview; storage happens once before complaint submission.
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (submissionInProgressRef.current) return;
     setPhotoError(null);
+    setAiError(null);
     if (!e.target.files || e.target.files.length === 0) return;
     const file = e.target.files[0];
+    photoAnalysisRequestRef.current += 1;
+    setIsAnalyzingPhoto(false);
 
     // Validate format
     const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
@@ -113,8 +169,7 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
     }
 
     // Validate size (5 MB limit)
-    const MAX_SIZE = 5 * 1024 * 1024;
-    if (file.size > MAX_SIZE) {
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
       setPhotoError(`Photo is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Maximum allowed size is 5 MB.`);
       return;
     }
@@ -122,78 +177,94 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
     setImageFile(file);
     const localPreview = URL.createObjectURL(file);
     setImagePreview(localPreview);
+    setUploadedImageUrl(null);
+    setAiResult(null);
+    setAiAccepted(null);
 
-    // Upload securely to backend
-    setIsUploadingPhoto(true);
-    try {
-      const uploadRes = await api.uploadPhoto(file);
-      if (uploadRes && uploadRes.image_url) {
-        setUploadedImageUrl(uploadRes.image_url);
-      }
-    } catch (err: any) {
-      console.warn('Backend image upload fallback:', err.message);
-      // Even if background pre-upload fails, preview is retained and we retry on submit
-    } finally {
-      setIsUploadingPhoto(false);
+    // Auto-trigger AI classification if user is authenticated
+    if (isAuthenticated) {
+      await handleAnalyzePhoto(file);
     }
   };
 
   const handleRemovePhoto = () => {
+    photoAnalysisRequestRef.current += 1;
     setImageFile(null);
     setImagePreview(null);
     setUploadedImageUrl(null);
     setPhotoError(null);
+    setAiResult(null);
+    setAiAccepted(null);
+    setAiError(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (cameraInputRef.current) cameraInputRef.current.value = '';
   };
 
   // Submit Handler
   const handleSubmit = async (bypassDuplicate = false) => {
+    if (submissionInProgressRef.current || isAnalyzingPhoto) return;
+    submissionInProgressRef.current = true;
     setIsSubmitting(true);
     setErrorMessage(null);
     setDuplicateWarning(null);
 
-    // Ensure photo is uploaded if selected
-    let finalImageUrl = uploadedImageUrl;
-    if (imageFile && !finalImageUrl) {
-      try {
-        const uploadRes = await api.uploadPhoto(imageFile);
-        finalImageUrl = uploadRes.image_url;
-        setUploadedImageUrl(finalImageUrl);
-      } catch (uploadErr: any) {
-        setIsSubmitting(false);
-        setErrorMessage(`Photo upload failed: ${uploadErr.message}. You can try removing the photo or selecting another one.`);
-        return;
-      }
-    }
-
-    const payload = {
-      category,
-      custom_category: category === 'other' ? customCategory : undefined,
-      title: categories.find(c => c.id === category)?.title || 'Civic Problem',
-      description: description.trim() || undefined,
-      image_url: finalImageUrl || undefined,
-      latitude,
-      longitude,
-      address,
-      landmark: landmark.trim() || undefined,
-      allow_duplicate_submission: bypassDuplicate
-    };
-
     try {
-      const response = await api.createComplaint(payload);
-      setSubmittedComplaint(response);
-      setStep(6); // Success confirmation screen
+      // Classification uploads its image; otherwise upload the selected photo once here.
+      let finalImageUrl = uploadedImageUrl;
+      if (imageFile && !finalImageUrl) {
+        setIsUploadingPhoto(true);
+        try {
+          const uploadRes = await api.uploadPhoto(imageFile);
+          finalImageUrl = uploadRes.image_url;
+          setUploadedImageUrl(finalImageUrl);
+        } catch (uploadErr) {
+          const detail = uploadErr instanceof Error
+            ? uploadErr.message
+            : 'An unexpected error occurred while uploading the photo.';
+          setErrorMessage(`Photo upload failed: ${detail} The selected photo is still attached; you can retry or remove it.`);
+          return;
+        } finally {
+          setIsUploadingPhoto(false);
+        }
+      }
+
+      const payload = {
+        category,
+        custom_category: category === 'other' ? customCategory : undefined,
+        title: categories.find(c => c.id === category)?.title || 'Civic Problem',
+        description: description.trim() || undefined,
+        image_url: finalImageUrl || undefined,
+        latitude,
+        longitude,
+        address,
+        landmark: landmark.trim() || undefined,
+        allow_duplicate_submission: bypassDuplicate,
+        ai_category: aiResult?.predicted_category,
+        ai_confidence: aiResult?.confidence,
+        ai_model: aiResult?.model_name,
+        ai_suggestion_accepted: aiAccepted !== null ? aiAccepted : (aiResult ? category === aiResult.predicted_category : undefined),
+        ai_image_quality: aiResult?.image_quality
+      };
+
       try {
-        confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
-      } catch (e) {}
-    } catch (err: any) {
-      if (err.isDuplicate && err.detail) {
-        setDuplicateWarning(err.detail);
-      } else {
-        setErrorMessage(err.message || 'Submission failed. Your entered details have been preserved. Please check your connection and retry.');
+        const response = await api.createComplaint(payload);
+        setSubmittedComplaint(response);
+        setStep(6); // Success confirmation screen
+        try {
+          confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
+        } catch {
+          // Confetti is decorative; complaint submission is already complete.
+        }
+      } catch (err: any) {
+        if (err.isDuplicate && err.detail) {
+          setDuplicateWarning(err.detail);
+        } else {
+          setErrorMessage(err.message || 'Submission failed. Your entered details have been preserved. Please check your connection and retry.');
+        }
       }
     } finally {
+      submissionInProgressRef.current = false;
+      setIsUploadingPhoto(false);
       setIsSubmitting(false);
     }
   };
@@ -384,19 +455,248 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
                     </div>
                   </div>
 
-                  {isUploadingPhoto ? (
-                    <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center gap-2 text-xs text-emerald-800">
-                      <RefreshCw className="w-4 h-4 text-emerald-600 animate-spin" />
-                      <span>Validating and preparing photograph...</span>
-                    </div>
-                  ) : (
-                    <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center gap-2 text-xs text-emerald-800">
-                      <CheckCircle className="w-4 h-4 text-emerald-600" />
-                      <span>Photograph verified and ready for submission.</span>
-                    </div>
-                  )}
+                  {/* AI Photo Analysis Panel */}
+                  <div className="mb-4">
+                    {/* Action: Trigger Analysis if not already running */}
+                    {!isAnalyzingPhoto && !aiResult && (
+                      <div className="p-4 bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 rounded-2xl border border-emerald-200 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                            <Sparkles className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                              <span>AI Image Detection</span>
+                              <span className="text-[10px] uppercase tracking-wide bg-emerald-100 text-emerald-800 font-extrabold px-2 py-0.5 rounded-full">Phase 4</span>
+                            </h4>
+                            <p className="text-xs text-slate-600 mt-0.5">
+                              Identify potholes, garbage, streetlights, or water leaks automatically.
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleAnalyzePhoto()}
+                          disabled={isAnalyzingPhoto}
+                          className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-extrabold rounded-xl shadow-md transition-all flex items-center justify-center gap-2 shrink-0"
+                        >
+                          <Sparkles className="w-4 h-4" />
+                          <span>Analyze Photo</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Loading State */}
+                    {isAnalyzingPhoto && (
+                      <div className="p-5 bg-emerald-50/80 rounded-2xl border border-emerald-200 flex flex-col items-center justify-center text-center gap-3 py-6">
+                        <div className="w-10 h-10 rounded-full border-3 border-emerald-200 border-t-emerald-600 animate-spin" />
+                        <div>
+                          <p className="text-sm font-extrabold text-emerald-900">
+                            Analyzing photograph with Computer Vision...
+                          </p>
+                          <p className="text-xs text-emerald-700 mt-1">
+                            Scanning asphalt edges, color scattering, specular highlights & structure geometry.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* AI Error Notification */}
+                    {aiError && (
+                      <div className="p-4 bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl text-xs flex flex-col gap-2 mt-2">
+                        <div className="flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <div>
+                            <span className="font-bold">Notice: </span>
+                            <span>{aiError}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 mt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleAnalyzePhoto()}
+                            className="px-3 py-1 bg-amber-200/70 hover:bg-amber-300 font-bold rounded-lg text-amber-900"
+                          >
+                            Retry Analysis
+                          </button>
+                          <span className="text-slate-500">or confirm your category manually below.</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* AI Result Card */}
+                    {aiResult && !isAnalyzingPhoto && (
+                      <div className="p-5 bg-white rounded-2xl border-2 border-emerald-200 shadow-md space-y-4">
+                        {/* Header & Confidence Badge */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                          <div className="flex items-center gap-2">
+                            <Sparkles className="w-4 h-4 text-emerald-600" />
+                            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                              AI Suggested Problem
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              ({aiResult.model_name})
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {aiResult.confidence >= 0.70 ? (
+                              <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-xs font-extrabold rounded-full flex items-center gap-1">
+                                <CheckCircle className="w-3.5 h-3.5" />
+                                <span>High Confidence ({Math.round(aiResult.confidence * 100)}%)</span>
+                              </span>
+                            ) : aiResult.confidence >= 0.50 ? (
+                              <span className="px-2.5 py-1 bg-amber-100 text-amber-800 text-xs font-extrabold rounded-full flex items-center gap-1">
+                                <Info className="w-3.5 h-3.5" />
+                                <span>Medium Confidence ({Math.round(aiResult.confidence * 100)}%)</span>
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-1 bg-slate-100 text-slate-700 text-xs font-extrabold rounded-full flex items-center gap-1">
+                                <AlertCircle className="w-3.5 h-3.5" />
+                                <span>Low Confidence ({Math.round(aiResult.confidence * 100)}%)</span>
+                              </span>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleAnalyzePhoto()}
+                              className="text-xs text-slate-500 hover:text-emerald-700 font-semibold p-1"
+                              title="Re-run analysis"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Predicted Category Display & 1-Click Accept */}
+                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <span className="text-3xl">
+                              {categories.find(c => c.id === aiResult.predicted_category)?.emoji || '⚠️'}
+                            </span>
+                            <div>
+                              <div className="text-xs font-bold text-slate-500">Detected Category</div>
+                              <div className="text-base font-extrabold text-slate-900">
+                                {aiResult.category_label_en || aiResult.predicted_category}
+                              </div>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCategory(aiResult.predicted_category);
+                              setAiAccepted(true);
+                            }}
+                            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 shadow-sm ${
+                              category === aiResult.predicted_category && aiAccepted
+                                ? 'bg-emerald-600 text-white ring-2 ring-emerald-300'
+                                : 'bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300'
+                            }`}
+                          >
+                            <Check className="w-4 h-4" />
+                            <span>
+                              {category === aiResult.predicted_category && aiAccepted
+                                ? 'Suggestion Accepted'
+                                : 'Accept Suggestion'}
+                            </span>
+                          </button>
+                        </div>
+
+                        {/* Visual Features List */}
+                        {aiResult.detected_features && aiResult.detected_features.length > 0 && (
+                          <div>
+                            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1.5">
+                              Detected Visual Descriptors
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {aiResult.detected_features.map((feat: string, idx: number) => (
+                                <span
+                                  key={idx}
+                                  className="px-2.5 py-1 bg-slate-100 border border-slate-200 text-slate-700 text-xs rounded-lg font-medium"
+                                >
+                                  {feat}
+                                </span>
+                              ))}
+                              <span className="px-2.5 py-1 bg-slate-50 border border-slate-200 text-slate-500 text-xs rounded-lg">
+                                Image Clarity: {aiResult.image_quality === 'good' ? 'Good' : aiResult.image_quality}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Quality Advice if Blurry or Dark */}
+                        {aiResult.quality_advice && (
+                          <div className="p-2.5 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-800 flex items-start gap-2">
+                            <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                            <span>{aiResult.quality_advice}</span>
+                          </div>
+                        )}
+
+                        {/* Suggested Description Quick Fill */}
+                        {aiResult.suggested_description && !description && (
+                          <div className="pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setDescription(aiResult.suggested_description)}
+                              className="text-xs text-emerald-700 hover:text-emerald-800 font-bold flex items-center gap-1.5 bg-emerald-50/60 p-2 rounded-xl border border-emerald-200 w-full text-left"
+                            >
+                              <span>💡 Use suggested description:</span>
+                              <span className="italic font-normal truncate">"{aiResult.suggested_description}"</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Citizen Authoritative Selection Notice & Category Pills */}
+                        <div className="pt-2 border-t border-slate-100">
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="text-xs font-bold text-slate-700">
+                              Or choose / modify category manually (Your choice is final):
+                            </span>
+                            {aiAccepted === false && (
+                              <span className="text-[10px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200">
+                                Citizen Override Active
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            {categories.map((cat) => {
+                              const isCurrent = category === cat.id;
+                              return (
+                                <button
+                                  key={cat.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setCategory(cat.id);
+                                    setAiAccepted(cat.id === aiResult.predicted_category);
+                                  }}
+                                  className={`p-2.5 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition-all ${
+                                    isCurrent
+                                      ? 'border-emerald-600 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-200'
+                                      : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                                  }`}
+                                >
+                                  <span>{cat.emoji}</span>
+                                  <span className="truncate">{cat.title}</span>
+                                  {isCurrent && <Check className="w-3.5 h-3.5 text-emerald-600 ml-auto shrink-0" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Advisory Disclaimer */}
+                        <p className="text-[11px] text-slate-400 italic">
+                          AI predictions are suggestions generated by computer vision heuristics, not guaranteed facts. Your selected category remains authoritative.
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
+
 
               {/* Navigation */}
               <div className="flex gap-3">
@@ -579,21 +879,38 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
               {/* Summary Review Cards */}
               <div className="space-y-4 mb-6">
                 {/* 1. Problem Category */}
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex items-center justify-between">
+                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex items-start justify-between">
                   <div>
-                    <span className="text-xs font-bold text-slate-500 uppercase">Selected Problem Category</span>
+                    <span className="text-xs font-bold text-slate-500 uppercase">Selected Problem Category (Authoritative)</span>
                     <h4 className="text-base font-extrabold text-slate-900 mt-0.5">
                       {categories.find(c => c.id === category)?.title || category}
                       {category === 'other' && customCategory && ` (${customCategory})`}
                     </h4>
+                    {aiResult && (
+                      <div className="mt-2 text-xs flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 bg-slate-200/80 rounded-md text-slate-700 font-medium">
+                          AI Suggested: {aiResult.category_label_en || aiResult.predicted_category} ({Math.round(aiResult.confidence * 100)}%)
+                        </span>
+                        {aiAccepted ? (
+                          <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-md font-bold">
+                            ✓ Suggestion Accepted
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 bg-purple-100 text-purple-800 rounded-md font-bold">
+                            Citizen Custom Choice
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <button
                     onClick={() => setStep(1)}
-                    className="text-xs font-bold text-emerald-700 hover:underline"
+                    className="text-xs font-bold text-emerald-700 hover:underline shrink-0 ml-2"
                   >
                     Edit
                   </button>
                 </div>
+
 
                 {/* 2. Photo */}
                 <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex items-center justify-between">
@@ -610,9 +927,13 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
                       </div>
                     )}
                     <div>
-                      <span className="text-xs font-bold text-slate-500 uppercase">Uploaded Photograph</span>
+                      <span className="text-xs font-bold text-slate-500 uppercase">Photograph</span>
                       <p className="text-sm font-semibold text-slate-800">
-                        {imagePreview ? 'Photo attached' : 'No photo uploaded'}
+                        {uploadedImageUrl
+                          ? 'Photo uploaded and ready'
+                          : imagePreview
+                            ? 'Photo will upload when you submit'
+                            : 'No photo selected'}
                       </p>
                     </div>
                   </div>
@@ -667,6 +988,13 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
                 </div>
               )}
 
+              {isUploadingPhoto && (
+                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center gap-2 text-xs text-emerald-800 mb-6">
+                  <RefreshCw className="w-4 h-4 text-emerald-600 animate-spin" />
+                  <span>Uploading photograph to persistent storage...</span>
+                </div>
+              )}
+
               {/* Duplicate Detection Alert Modal / Banner */}
               {duplicateWarning && (
                 <div className="p-5 bg-amber-50 border-2 border-amber-300 rounded-2xl mb-6 shadow-md">
@@ -702,8 +1030,9 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
                         </button>
                         <button
                           type="button"
+                          disabled={isSubmitting || isUploadingPhoto}
                           onClick={() => handleSubmit(true)}
-                          className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-sm"
+                          className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm"
                         >
                           Submit Separate Report Anyway
                         </button>
@@ -717,7 +1046,7 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
               <div className="flex flex-col sm:flex-row gap-3">
                 <button
                   type="button"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isAnalyzingPhoto}
                   onClick={() => setStep(4)}
                   className="sm:w-1/3 py-4 px-6 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-2xl flex items-center justify-center gap-2"
                 >
@@ -727,11 +1056,16 @@ export const ReportWizardPage: React.FC<ReportWizardPageProps> = ({ onNavigate }
 
                 <button
                   type="button"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isAnalyzingPhoto}
                   onClick={() => handleSubmit(false)}
                   className="sm:w-2/3 py-4 px-6 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-lg font-extrabold rounded-2xl shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-3 transition-all active:scale-[0.99]"
                 >
-                  {isSubmitting ? (
+                  {isUploadingPhoto ? (
+                    <>
+                      <RefreshCw className="w-5 h-5 animate-spin" />
+                      <span>Uploading Photo...</span>
+                    </>
+                  ) : isSubmitting ? (
                     <>
                       <RefreshCw className="w-5 h-5 animate-spin" />
                       <span>Submitting Complaint...</span>
