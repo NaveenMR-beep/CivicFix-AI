@@ -6,10 +6,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 DEFAULT_CORS_ORIGINS = (
-    "https://civic-fix-ai-261u.vercel.app",
-    "https://civicfix-ai-frontend-five.vercel.app",
-    "http://localhost:5173",
-    "http://localhost:3000",
+    "https://civic-fix-ai-nu.vercel.app",
 )
 
 class Settings(BaseSettings):
