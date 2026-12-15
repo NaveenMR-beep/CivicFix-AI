@@ -11,6 +11,17 @@ from app.routers import auth, complaints, staff, admin, analytics, ai, dashboard
 # Initialize tables
 Base.metadata.create_all(bind=engine)
 
+# Ensure newer columns exist on pre-existing databases (e.g. Render PostgreSQL)
+with engine.begin() as conn:
+    from sqlalchemy import inspect, text
+    inspector = inspect(conn)
+    if "complaints" in inspector.get_table_names():
+        existing_cols = {col["name"] for col in inspector.get_columns("complaints")}
+        if "ai_model" not in existing_cols:
+            conn.execute(text("ALTER TABLE complaints ADD COLUMN ai_model VARCHAR(100)"))
+        if "ai_suggestion_accepted" not in existing_cols:
+            conn.execute(text("ALTER TABLE complaints ADD COLUMN ai_suggestion_accepted BOOLEAN"))
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup: Ensure database tables and initial realistic seed data exist
